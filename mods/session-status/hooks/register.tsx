@@ -461,6 +461,7 @@ export const register: Register = on => {
         <Button
           key="sessions-band"
           label="Open"
+          variant="primary"
           onPress={() => $.ui.open({ id: PANE, title: TITLE, focus: true })}
         />
       </Box>
@@ -489,6 +490,7 @@ export const register: Register = on => {
             <Button
               key={`more-${id}`}
               label={isOpen ? 'Less' : 'More'}
+              dimColor
               onPress={() => toggleExpanded($, id)}
             />
           )}
@@ -549,10 +551,25 @@ export const register: Register = on => {
                   borderColor={STATE_COLOR[state] ?? 'inactive'}
                   paddingX={1}
                 >
-                  <Text bold={state === 'needs_input'}>
-                    <Text color={STATE_COLOR[state] ?? 'inactive'}>● </Text>
-                    {row.title}
-                  </Text>
+                  <Box
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    gap={1}
+                  >
+                    <Box flexGrow={1} flexShrink={1}>
+                      <Text bold={state === 'needs_input'}>
+                        <Text color={STATE_COLOR[state] ?? 'inactive'}>● </Text>
+                        {row.title}
+                      </Text>
+                    </Box>
+                    <Button
+                      key={`hide-${row.id}`}
+                      label="Hide"
+                      dimColor
+                      hover={{ color: 'error' }}
+                      onPress={() => hideSession($, row)}
+                    />
+                  </Box>
                   <Text dimColor>
                     {[
                       [row.repo ? `📁 ${row.repo}` : '', row.branch ? `⎇ ${row.branch}` : '']
@@ -574,15 +591,11 @@ export const register: Register = on => {
                       <Button
                         key={`archive-${row.id}`}
                         label="Archive"
+                        variant="primary"
                         onPress={() => archiveSession($, row)}
                       />
                     </Box>
                   )}
-                  <Button
-                    key={`hide-${row.id}`}
-                    label="Hide"
-                    onPress={() => hideSession($, row)}
-                  />
                 </Box>
               ))}
             </Box>
@@ -599,6 +612,7 @@ export const register: Register = on => {
                 <Button
                   key={`unhide-${session.id}`}
                   label="Unhide"
+                  dimColor
                   onPress={() => unhideSession($, session)}
                 />
               </Box>
