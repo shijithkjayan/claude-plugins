@@ -56,6 +56,7 @@ type ListedSession = {
 const summaryById = new Map<string, { at: string; summary?: string }>()
 let isRefreshing = false
 let hasSessionServer: boolean | undefined
+let isPaneOpened = false
 let roastKey = ''
 let roastText: string | undefined
 
@@ -212,6 +213,7 @@ async function toRow(
   session: ListedSession,
   now: number,
   branches: Map<string, Promise<string | undefined>>,
+  isSummarizing: boolean,
 ): Promise<SessionRow> {
   const cwd = session.cwd ?? ''
 
@@ -224,7 +226,7 @@ async function toRow(
   const cached = summaryById.get(session.sessionId)
   let summary = cached?.summary
 
-  if (cached?.at !== at) {
+  if (isSummarizing && cached?.at !== at) {
     summary = await summarize($, session)
     summaryById.set(session.sessionId, { at, summary })
   }
@@ -253,14 +255,23 @@ async function readHidden($: EngineInterface): Promise<string[]> {
     : []
 }
 
-async function collect($: EngineInterface, now: number): Promise<Snapshot> {
+const MISSING_SERVER = /no connected MCP tool|no .*server named/i
+
+async function collect(
+  $: EngineInterface,
+  now: number,
+  isSummarizing: boolean,
+): Promise<Snapshot> {
   try {
     const listed = await callTool($, 'list_sessions', { limit: 50 })
+    hasSessionServer = true
     const sessions = (JSON.parse(listed) as ListedSession[]).filter(
       session => !session.isArchived,
     )
     const hiddenIds = await readHidden($)
-    const visible = sessions.filter(session => !hiddenIds.includes(session.sessionId))
+    const visible = sessions.filter(
+      session => !hiddenIds.includes(session.sessionId),
+    )
     const hidden: HiddenSession[] = sessions
       .filter(session => hiddenIds.includes(session.sessionId))
       .map(session => ({
@@ -269,16 +280,22 @@ async function collect($: EngineInterface, now: number): Promise<Snapshot> {
       }))
     const branches = new Map<string, Promise<string | undefined>>()
     const rows = await Promise.all(
-      visible.map(session => toRow($, session, now, branches)),
+      visible.map(session =>
+        toRow($, session, now, branches, isSummarizing),
+      ),
     )
 
     return { rows, hidden, fetchedAt: now }
   } catch (error) {
-    return {
-      rows: [],
-      fetchedAt: now,
-      error: error instanceof Error ? error.message : String(error),
+    const message = error instanceof Error ? error.message : String(error)
+
+    if (MISSING_SERVER.test(message)) {
+      hasSessionServer = false
+
+      return { rows: [], fetchedAt: 0 }
     }
+
+    return { rows: [], fetchedAt: now, error: message }
   }
 }
 
@@ -327,19 +344,17 @@ async function roast(
   return roastText
 }
 
-async function canListSessions($: EngineInterface): Promise<boolean> {
-  if (hasSessionServer === undefined) {
-    hasSessionServer = await $.mcp
-      .connect(SERVER)
-      .then(result => result.isConnected)
-      .catch(() => false)
+async function openPaneOnce($: EngineInterface): Promise<void> {
+  if (isPaneOpened || !hasSessionServer) {
+    return
   }
 
-  return hasSessionServer
+  isPaneOpened = true
+  await $.ui.open({ id: PANE, title: TITLE })
 }
 
 async function refreshWith($: EngineInterface): Promise<void> {
-  if (isRefreshing || !(await canListSessions($))) {
+  if (isRefreshing) {
     return
   }
 
@@ -347,7 +362,15 @@ async function refreshWith($: EngineInterface): Promise<void> {
 
   try {
     const now = await $.clock.now()
-    const collected = await collect($, now)
+    const listed = await collect($, now, false)
+    await update($, snapshot, current => ({ ...listed, roast: current.roast }))
+    await openPaneOnce($)
+
+    if (!hasSessionServer || listed.error) {
+      return
+    }
+
+    const collected = await collect($, now, true)
     const next = { ...collected, roast: await roast($, collected.rows) }
     await update($, snapshot, () => next)
   } finally {
@@ -425,23 +448,24 @@ export const register: Register = on => {
       description: 'Show where each of your Claude sessions stands',
     })
     $.ui.status(undefined)
-
-    if (await canListSessions($)) {
-      void $.ui.open({ id: PANE, title: TITLE })
-      void refreshWith($)
-      $.clock.every(REFRESH_MS, () => void refreshWith($))
-    }
+    void refreshWith($)
+    $.clock.every(REFRESH_MS, () => void refreshWith($))
 
     return next(e)
   })
 
   on('command.run', { command: 'sessions' }, async $ => {
-    if (!(await canListSessions($))) {
+    if (hasSessionServer !== true) {
+      await collect($, await $.clock.now(), false)
+    }
+
+    if (hasSessionServer === false) {
       return {
         text: "Sessions needs the Claude desktop app; it lists the app's sessions.",
       }
     }
 
+    isPaneOpened = true
     await $.ui.open({ id: PANE, title: TITLE })
     void refreshWith($)
 

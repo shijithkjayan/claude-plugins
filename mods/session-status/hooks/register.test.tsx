@@ -341,10 +341,30 @@ test('a hidden session is not summarized, and Unhide brings it back', async ($, 
   await ui.unmount()
 })
 
+const BAND = {
+  plugin: 'session-status',
+  component: 'AbovePrompt',
+  surface: 'desktop',
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, columns: 80 },
+} as never
+
+const missingServer = () => ({
+  value: {
+    content: [
+      {
+        type: 'text',
+        text: 'session-status: $.mcp.call: no connected MCP tool "list_sessions" on a server named "ccd_session_mgmt"',
+      },
+    ],
+    isError: true,
+  },
+})
+
 test('without the desktop session server the mod stays out of the way', async ($, on) => {
+  stubStore(on)
   const opened: unknown[] = []
-  const calls: string[] = []
-  on('mcp.connect', () => ({ value: { isConnected: false, reason: 'unlisted' } }))
+  const tools: string[] = []
+  let modelCalls = 0
   on('command.register', () => ({ value: { command: 'sessions' } }))
   on('ui.open', (_, e) => {
     opened.push(e)
@@ -354,19 +374,84 @@ test('without the desktop session server the mod stays out of the way', async ($
   on('clock.every', () => ({ value: {} }))
   on('clock.now', () => ({ value: NOW }))
   on('mcp.call', (_, e) => {
-    calls.push(e.tool)
+    tools.push(e.tool)
 
-    return text('[]')
+    return missingServer()
+  })
+  on('model.complete', () => {
+    modelCalls += 1
+
+    return answer('Done.')
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const reply = await $.command.run({ command: 'sessions', args: '' })
   await new Promise(resolve => setTimeout(resolve, 50))
+  const reply = await $.command.run({ command: 'sessions', args: '' })
 
   expect(opened).toEqual([])
-  expect(calls).toEqual([])
+  expect(modelCalls).toBe(0)
+  expect(tools.every(tool => tool === 'list_sessions')).toBe(true)
   expect(reply).toEqual({
     text: "Sessions needs the Claude desktop app; it lists the app's sessions.",
   })
+
+  const band = await $.ui.mount(BAND)
+  expect(await band.find({ type: 'Text', text: /Idle/ })).toBeUndefined()
+  await band.unmount()
+})
+
+test('a server that connects after the chat starts still opens the pane', async ($, on) => {
+  stubStore(on)
+  const opened: unknown[] = []
+  let isReady = false
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', (_, e) => {
+    opened.push(e)
+
+    return { value: { isPlaced: true } }
+  })
+  on('clock.every', () => ({ value: {} }))
+  on('clock.now', () => ({ value: NOW }))
+  on('mcp.call', (_, e) => {
+    if (!isReady) {
+      return missingServer()
+    }
+
+    return e.tool === 'list_sessions' ? text(JSON.stringify(SESSIONS)) : text('[assistant] ok')
+  })
+  on('model.complete', () => answer('Done.'))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(opened).toEqual([])
+
+  isReady = true
+  const reply = await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  expect(reply).toEqual({ text: 'Sessions pane opened.' })
+  expect(opened.length).toBe(1)
+})
+
+test('the band shows counts even when no summary can be written', async ($, on) => {
+  stubStore(on)
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: {} }))
+  on('clock.now', () => ({ value: NOW }))
+  on('mcp.call', (_, e) =>
+    e.tool === 'list_sessions' ? text(JSON.stringify(SESSIONS)) : text('[assistant] ok'),
+  )
+  on('model.complete', () => ({ deny: 'model unavailable' }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  const band = await $.ui.mount(BAND)
+  expect((await band.find({ type: 'Text', text: /Idle/ }))?.text).toBe('● 2 Idle  ')
+  await band.unmount()
 })
