@@ -1,0 +1,9 @@
+{
+  "name": "session-status",
+  "version": "0.1.0",
+  "description": "A pane listing your Claude sessions, where each stands, its latest message, and which can be archived",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Shijith Karumathil"
+  }
+}

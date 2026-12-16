@@ -1,0 +1,14 @@
+{
+  "name": "shijith-claude",
+  "owner": {
+    "name": "Shijith Karumathil"
+  },
+  "description": "Shijith's Claude Code plugins, mods, skills and commands",
+  "plugins": [
+    {
+      "name": "session-status",
+      "source": "./mods/session-status",
+      "description": "A pane listing your Claude sessions, where each stands, which can be archived, and a roast of the lot"
+    }
+  ]
+}

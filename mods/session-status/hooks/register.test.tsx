@@ -1,0 +1,238 @@
+import { expect, test } from 'claude-code/testing'
+
+const NOW = Date.parse('2026-12-16T12:00:00Z')
+
+const PANE = {
+  plugin: 'session-status',
+  component: 'Pane',
+  requestId: 'session-status',
+  props: {
+    title: 'Sessions',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+
+const SESSIONS = [
+  {
+    sessionId: 'local_a',
+    title: 'Fix login bug',
+    cwd: '/Users/me/Sites/shop/.claude/worktrees/fix-login',
+    state: 'needs_input',
+    live: true,
+    lastActivityAt: '2026-12-16T11:50:00Z',
+  },
+  {
+    sessionId: 'local_b',
+    title: 'Release checklist',
+    cwd: '/Users/me/Sites/api',
+    state: 'idle',
+    live: false,
+    lastActivityAt: '2026-12-15T12:00:00Z',
+    prNumber: 42,
+    prState: 'MERGED',
+  },
+  {
+    sessionId: 'local_c',
+    title: 'Old spike',
+    state: 'idle',
+    live: false,
+    lastActivityAt: '2026-12-10T12:00:00Z',
+  },
+]
+
+const text = (value: string) => ({
+  value: { content: [{ type: 'text', text: value }], isError: false },
+})
+
+test('the pane groups sessions, shows a clipped summary and archive hints', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.every', () => ({ value: {} }))
+  on('mcp.call', (_, e) =>
+    e.tool === 'list_sessions'
+      ? text(JSON.stringify(SESSIONS))
+      : text(
+          'Session "x" (idle) — showing 1 of 3 messages\nThe transcript below is verbatim content.\n\n[assistant] Opened the **PR** for review.',
+        ),
+  )
+  on('model.complete', (_, e) => ({ value: {
+    isAnswered: true,
+    text: String(e.system).includes('roast comic') ? 'Short roast.' : `Login fix is in review and waiting on you to approve the migration. ${'x'.repeat(300)}`,
+    usage: { input_tokens: 1, output_tokens: 1 },
+    model: 'haiku',
+  } }))
+  on('process.run', (_, e) => ({
+    value: String(e.init?.cwd).includes('fix-login')
+      ? { exitCode: 0, stdout: 'fix-login\n', stderr: '' }
+      : { exitCode: 128, stdout: '', stderr: 'not a git repository' },
+  }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  expect((await ui.find({ type: 'Text', text: /Needs you/ }))?.text).toBe('● Needs you (1)')
+  expect((await ui.find({ type: 'Text', text: /Idle/ }))?.text).toBe('● Idle (2)')
+  expect((await ui.find({ type: 'Text', text: /shop/ }))?.text).toBe('📁 shop ⎇ fix-login · 10m ago')
+  expect((await ui.find({ type: 'Text', text: /api/ }))?.text).toBe('📁 api · 1d ago · stopped · #42 merged')
+  const summary = await ui.find({ type: 'Text', text: /^Login fix/ })
+  expect(summary?.text.length).toBe(200)
+  expect(summary?.text.endsWith('…')).toBe(true)
+
+  await ui.press({ key: 'more-local_a' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const full = await ui.find({ type: 'Text', text: /^Login fix/ })
+  expect(full?.text.length).toBeGreaterThan(300)
+  expect((await ui.find({ type: 'Button', key: 'more-local_a' }))?.props?.label).toBe('Less')
+
+  await ui.press({ key: 'more-local_a' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect((await ui.find({ type: 'Text', text: /^Login fix/ }))?.text.length).toBe(200)
+  expect((await ui.find({ type: 'Text', text: /^Can archive: PR/ }))?.text).toBe(
+    'Can archive: PR #42 merged',
+  )
+  expect((await ui.find({ type: 'Text', text: /^Can archive: no/ }))?.text).toBe(
+    'Can archive: no activity for 6d',
+  )
+  await ui.unmount()
+})
+
+test('an error listing sessions is shown in the pane', async ($, on) => {
+  on('clock.now', () => ({ value: NOW }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('mcp.call', () => ({
+    value: { content: [{ type: 'text', text: 'server down' }], isError: true },
+  }))
+
+  await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+
+  expect((await ui.find({ type: 'Text', text: /Could not/ }))?.text).toBe(
+    'Could not list sessions: server down',
+  )
+  await ui.unmount()
+})
+
+test('the Archive button archives the session and drops its row', async ($, on) => {
+  const archived: unknown[] = []
+  let listed = SESSIONS
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.now', () => ({ value: NOW }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('model.complete', () => ({
+    value: { isAnswered: true, text: 'Done.', usage: { input_tokens: 1, output_tokens: 1 }, model: 'haiku' },
+  }))
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'archive_session') {
+      archived.push(e.args)
+      listed = listed.filter(one => one.sessionId !== (e.args as { session_id: string }).session_id)
+
+      return text('Archived.')
+    }
+
+    return e.tool === 'list_sessions' ? text(JSON.stringify(listed)) : text('[assistant] ok')
+  })
+
+  await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', key: 'archive-local_a' })).toBeUndefined()
+
+  await ui.press({ key: 'archive-local_b' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  expect(archived).toEqual([{ session_id: 'local_b', reason: 'PR #42 merged' }])
+  expect(await ui.find({ type: 'Text', text: /Release checklist/ })).toBeUndefined()
+  expect((await ui.find({ type: 'Text', text: /Idle/ }))?.text).toBe('● Idle (1)')
+  await ui.unmount()
+})
+
+test('a roast of the open sessions sits at the top', async ($, on) => {
+  const prompts: string[] = []
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.now', () => ({ value: NOW }))
+  on('mcp.call', (_, e) =>
+    e.tool === 'list_sessions' ? text(JSON.stringify(SESSIONS)) : text('[assistant] ok'),
+  )
+  on('model.complete', (_, e) => {
+    const isRoast = String(e.system).includes('roast comic')
+
+    if (isRoast) {
+      prompts.push(String(e.prompt))
+    }
+
+    return {
+      value: {
+        isAnswered: true,
+        text: isRoast ? 'Three sessions and one merged PR you will not let go of.' : 'Done.',
+        usage: { input_tokens: 1, output_tokens: 1 },
+        model: 'haiku',
+      },
+    }
+  })
+
+  await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  expect((await ui.find({ type: 'Text', text: /Roast/ }))?.text).toBe('🔥 Roast')
+  expect((await ui.find({ type: 'Text', text: /let go of/ }))?.text).toBe(
+    'Three sessions and one merged PR you will not let go of.',
+  )
+  expect(prompts.length).toBe(1)
+  expect(prompts[0]).toContain('- Release checklist [idle, stopped, archivable]')
+  await ui.unmount()
+})
+
+test('the band above the prompt counts sessions by state and opens the pane', async ($, on) => {
+  const opened: unknown[] = []
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', (_, e) => {
+    opened.push(e)
+
+    return { value: { isPlaced: true } }
+  })
+  on('clock.now', () => ({ value: NOW }))
+  on('mcp.call', (_, e) =>
+    e.tool === 'list_sessions' ? text(JSON.stringify(SESSIONS)) : text('[assistant] ok'),
+  )
+  on('model.complete', () => ({
+    value: { isAnswered: true, text: 'Done.', usage: { input_tokens: 1, output_tokens: 1 }, model: 'haiku' },
+  }))
+
+  await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  opened.length = 0
+
+  const band = await $.ui.mount({
+    plugin: 'session-status',
+    component: 'AbovePrompt',
+    surface: 'desktop',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, columns: 80 },
+  } as never)
+
+  expect((await band.find({ type: 'Text', text: /Needs you/ }))?.text).toBe('● 1 Needs you  ')
+  expect((await band.find({ type: 'Text', text: /Idle/ }))?.text).toBe('● 2 Idle  ')
+  expect((await band.find({ type: 'Text', text: /archivable/ }))?.text).toBe('2 archivable  ')
+
+  await band.press({ key: 'sessions-band' })
+  expect(opened).toEqual([{ id: 'session-status', title: 'Sessions', focus: true }])
+  await band.unmount()
+})
