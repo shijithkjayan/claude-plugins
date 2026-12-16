@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { SessionRow, Snapshot } from '../types'
+import type { HiddenSession, SessionRow, Snapshot } from '../types'
 
 const PANE = 'session-status'
 const TITLE = 'Sessions'
@@ -21,6 +21,7 @@ const expanded = atom(
   [] as string[],
 )
 const ROAST_ID = 'roast'
+const HIDDEN_KEY = 'hidden'
 
 const STATE_ORDER = ['needs_input', 'failed', 'working', 'unread', 'idle']
 const STATE_LABEL: Record<string, string> = {
@@ -243,18 +244,34 @@ async function toRow(
   }
 }
 
+async function readHidden($: EngineInterface): Promise<string[]> {
+  const stored = await $.store.get(HIDDEN_KEY)
+
+  return Array.isArray(stored)
+    ? stored.filter((id): id is string => typeof id === 'string')
+    : []
+}
+
 async function collect($: EngineInterface, now: number): Promise<Snapshot> {
   try {
     const listed = await callTool($, 'list_sessions', { limit: 50 })
     const sessions = (JSON.parse(listed) as ListedSession[]).filter(
       session => !session.isArchived,
     )
+    const hiddenIds = await readHidden($)
+    const visible = sessions.filter(session => !hiddenIds.includes(session.sessionId))
+    const hidden: HiddenSession[] = sessions
+      .filter(session => hiddenIds.includes(session.sessionId))
+      .map(session => ({
+        id: session.sessionId,
+        title: session.title ?? session.sessionId,
+      }))
     const branches = new Map<string, Promise<string | undefined>>()
     const rows = await Promise.all(
-      sessions.map(session => toRow($, session, now, branches)),
+      visible.map(session => toRow($, session, now, branches)),
     )
 
-    return { rows, fetchedAt: now }
+    return { rows, hidden, fetchedAt: now }
   } catch (error) {
     return {
       rows: [],
@@ -324,6 +341,40 @@ async function refreshWith($: EngineInterface): Promise<void> {
   } finally {
     isRefreshing = false
   }
+}
+
+async function setHidden(
+  $: EngineInterface,
+  id: string,
+  isHidden: boolean,
+): Promise<void> {
+  const ids = await readHidden($)
+  const next = isHidden
+    ? [...new Set([...ids, id])]
+    : ids.filter(one => one !== id)
+  await $.store.set(HIDDEN_KEY, next)
+}
+
+async function hideSession($: EngineInterface, row: SessionRow): Promise<void> {
+  await setHidden($, row.id, true)
+  await update($, snapshot, current => ({
+    ...current,
+    rows: current.rows.filter(one => one.id !== row.id),
+    hidden: [...(current.hidden ?? []), { id: row.id, title: row.title }],
+  }))
+  await refreshWith($)
+}
+
+async function unhideSession(
+  $: EngineInterface,
+  session: HiddenSession,
+): Promise<void> {
+  await setHidden($, session.id, false)
+  await update($, snapshot, current => ({
+    ...current,
+    hidden: (current.hidden ?? []).filter(one => one.id !== session.id),
+  }))
+  await refreshWith($)
 }
 
 async function archiveSession(
@@ -418,7 +469,13 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Text } = $.ui.resolve(e)
-    const { rows, fetchedAt, error, roast: burn } = await read($, snapshot)
+    const {
+      rows,
+      hidden = [],
+      fetchedAt,
+      error,
+      roast: burn,
+    } = await read($, snapshot)
     const open = await read($, expanded)
     const now = await $.clock.now()
     const expandable = (id: string, full: string, italic = false) => {
@@ -521,11 +578,33 @@ export const register: Register = on => {
                       />
                     </Box>
                   )}
+                  <Button
+                    key={`hide-${row.id}`}
+                    label="Hide"
+                    onPress={() => hideSession($, row)}
+                  />
                 </Box>
               ))}
             </Box>
           )
         })}
+        {hidden.length > 0 && (
+          <Box key="hidden" flexDirection="column">
+            <Text bold dimColor>
+              Hidden ({hidden.length})
+            </Text>
+            {hidden.map(session => (
+              <Box key={`hidden-${session.id}`} flexDirection="row" gap={1}>
+                <Text dimColor>{session.title}</Text>
+                <Button
+                  key={`unhide-${session.id}`}
+                  label="Unhide"
+                  onPress={() => unhideSession($, session)}
+                />
+              </Box>
+            ))}
+          </Box>
+        )}
       </Box>
     )
   })

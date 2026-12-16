@@ -13,8 +13,11 @@ export type SessionRow = {
   archiveHint?: string
 }
 
+export type HiddenSession = { id: string; title: string }
+
 export type Snapshot = {
   rows: SessionRow[]
+  hidden?: HiddenSession[]
   fetchedAt: number
   roast?: string
   error?: string

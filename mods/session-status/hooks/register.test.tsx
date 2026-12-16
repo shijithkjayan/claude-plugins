@@ -44,11 +44,26 @@ const SESSIONS = [
   },
 ]
 
+type On = Parameters<Parameters<typeof test>[1]>[1]
+
+const stubStore = (on: On, initial: Record<string, unknown> = {}) => {
+  const data = new Map(Object.entries(initial))
+  on('store.get', (_, e) => ({ value: data.get(e.key) }))
+  on('store.set', (_, e) => {
+    data.set(e.key, e.value)
+
+    return { value: undefined }
+  })
+
+  return data
+}
+
 const text = (value: string) => ({
   value: { content: [{ type: 'text', text: value }], isError: false },
 })
 
 test('the pane groups sessions, shows a clipped summary and archive hints', async ($, on) => {
+  stubStore(on)
   on('command.register', () => ({ value: { command: 'sessions' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('clock.now', () => ({ value: NOW }))
@@ -106,6 +121,7 @@ test('the pane groups sessions, shows a clipped summary and archive hints', asyn
 })
 
 test('an error listing sessions is shown in the pane', async ($, on) => {
+  stubStore(on)
   on('clock.now', () => ({ value: NOW }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('command.register', () => ({ value: { command: 'sessions' } }))
@@ -125,6 +141,7 @@ test('an error listing sessions is shown in the pane', async ($, on) => {
 })
 
 test('the Archive button archives the session and drops its row', async ($, on) => {
+  stubStore(on)
   const archived: unknown[] = []
   let listed = SESSIONS
   on('command.register', () => ({ value: { command: 'sessions' } }))
@@ -161,6 +178,7 @@ test('the Archive button archives the session and drops its row', async ($, on) 
 })
 
 test('a roast of the open sessions sits at the top', async ($, on) => {
+  stubStore(on)
   const prompts: string[] = []
   on('command.register', () => ({ value: { command: 'sessions' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -202,6 +220,7 @@ test('a roast of the open sessions sits at the top', async ($, on) => {
 })
 
 test('the band above the prompt counts sessions by state and opens the pane', async ($, on) => {
+  stubStore(on)
   const opened: unknown[] = []
   on('command.register', () => ({ value: { command: 'sessions' } }))
   on('ui.open', (_, e) => {
@@ -235,4 +254,86 @@ test('the band above the prompt counts sessions by state and opens the pane', as
   await band.press({ key: 'sessions-band' })
   expect(opened).toEqual([{ id: 'session-status', title: 'Sessions', focus: true }])
   await band.unmount()
+})
+
+const answer = (value: string) => ({
+  value: { isAnswered: true, text: value, usage: { input_tokens: 1, output_tokens: 1 }, model: 'haiku' },
+})
+
+test('Hide drops a session from the list, the band and the roast, and remembers it', async ($, on) => {
+  const store = stubStore(on)
+  const roastPrompts: string[] = []
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.now', () => ({ value: NOW }))
+  on('mcp.call', (_, e) =>
+    e.tool === 'list_sessions' ? text(JSON.stringify(SESSIONS)) : text('[assistant] ok'),
+  )
+  on('model.complete', (_, e) => {
+    if (String(e.system).includes('roast comic')) {
+      roastPrompts.push(String(e.prompt))
+
+      return answer('Roasted.')
+    }
+
+    return answer('Done.')
+  })
+
+  await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'hide-local_c' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  expect(store.get('hidden')).toEqual(['local_c'])
+  expect((await ui.find({ type: 'Text', text: /^● Idle/ }))?.text).toBe('● Idle (1)')
+  expect((await ui.find({ type: 'Text', text: /^Hidden/ }))?.text).toBe('Hidden (1)')
+  expect(await ui.find({ type: 'Button', key: 'unhide-local_c' })).toBeDefined()
+  expect(roastPrompts.at(-1)).not.toContain('Old spike')
+  await ui.unmount()
+
+  const band = await $.ui.mount({
+    plugin: 'session-status',
+    component: 'AbovePrompt',
+    surface: 'desktop',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, columns: 80 },
+  } as never)
+  expect((await band.find({ type: 'Text', text: /Idle/ }))?.text).toBe('● 1 Idle  ')
+  await band.unmount()
+})
+
+test('a hidden session is not summarized, and Unhide brings it back', async ($, on) => {
+  const store = stubStore(on, { hidden: ['local_c'] })
+  const summarized: string[] = []
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.now', () => ({ value: NOW }))
+  on('mcp.call', (_, e) =>
+    e.tool === 'list_sessions' ? text(JSON.stringify(SESSIONS)) : text('[assistant] ok'),
+  )
+  on('model.complete', (_, e) => {
+    if (!String(e.system).includes('roast comic')) {
+      summarized.push(String(e.prompt).split('\n')[0])
+    }
+
+    return answer('Done.')
+  })
+
+  await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  expect(summarized.some(line => line.includes('Old spike'))).toBe(false)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^Old spike$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'hide-local_c' })).toBeUndefined()
+
+  await ui.press({ key: 'unhide-local_c' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  expect(store.get('hidden')).toEqual([])
+  expect(await ui.find({ type: 'Text', text: /^Hidden/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'hide-local_c' })).toBeDefined()
+  await ui.unmount()
 })
