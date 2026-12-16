@@ -7,6 +7,7 @@ const PANE = 'session-status'
 const TITLE = 'Sessions'
 const SERVER = 'ccd_session_mgmt'
 const REFRESH_MS = 60_000
+const SERVER_RETRY_MS = [2_000, 2_000, 4_000, 8_000]
 const STALE_DAYS = 7
 const STOPPED_STALE_DAYS = 3
 const DAY_MS = 86_400_000
@@ -353,6 +354,26 @@ async function openPaneOnce($: EngineInterface): Promise<void> {
   await $.ui.open({ id: PANE, title: TITLE })
 }
 
+function retryUntilListed($: EngineInterface, attempt: number): void {
+  const wait = SERVER_RETRY_MS[attempt]
+
+  if (hasSessionServer || wait === undefined) {
+    return
+  }
+
+  $.clock.after(wait, () => void retryListing($, attempt))
+}
+
+async function retryListing($: EngineInterface, attempt: number): Promise<void> {
+  await refreshWith($)
+  retryUntilListed($, attempt + 1)
+}
+
+async function startListing($: EngineInterface): Promise<void> {
+  await refreshWith($)
+  retryUntilListed($, 0)
+}
+
 async function refreshWith($: EngineInterface): Promise<void> {
   if (isRefreshing) {
     return
@@ -448,7 +469,7 @@ export const register: Register = on => {
       description: 'Show where each of your Claude sessions stands',
     })
     $.ui.status(undefined)
-    void refreshWith($)
+    void startListing($)
     $.clock.every(REFRESH_MS, () => void refreshWith($))
 
     return next(e)

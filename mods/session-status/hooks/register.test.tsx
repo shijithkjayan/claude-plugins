@@ -455,3 +455,71 @@ test('the band shows counts even when no summary can be written', async ($, on) 
   expect((await band.find({ type: 'Text', text: /Idle/ }))?.text).toBe('● 2 Idle  ')
   await band.unmount()
 })
+
+test('a new chat retries quickly until the session server is there', async ($, on) => {
+  stubStore(on)
+  const opened: unknown[] = []
+  const waits: number[] = []
+  let listings = 0
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', (_, e) => {
+    opened.push(e)
+
+    return { value: { isPlaced: true } }
+  })
+  on('ui.status', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: {} }))
+  on('clock.after', (_, e) => {
+    waits.push(e.ms)
+
+    return { value: undefined }
+  })
+  on('clock.now', () => ({ value: NOW }))
+  on('mcp.call', (_, e) => {
+    if (e.tool === 'list_sessions') {
+      listings += 1
+
+      if (listings <= 2) {
+        return missingServer()
+      }
+
+      return text(JSON.stringify(SESSIONS))
+    }
+
+    return text('[assistant] ok')
+  })
+  on('model.complete', () => answer('Done.'))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await new Promise(resolve => setTimeout(resolve, 100))
+
+  expect(waits).toEqual([2000, 2000])
+  expect(opened.length).toBe(1)
+
+  const band = await $.ui.mount(BAND)
+  expect((await band.find({ type: 'Text', text: /Idle/ }))?.text).toBe('● 2 Idle  ')
+  await band.unmount()
+})
+
+test('outside the desktop app the quick retries stop after four tries', async ($, on) => {
+  stubStore(on)
+  const waits: number[] = []
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: {} }))
+  on('clock.after', (_, e) => {
+    waits.push(e.ms)
+
+    return { value: undefined }
+  })
+  on('clock.now', () => ({ value: NOW }))
+  on('mcp.call', () => missingServer())
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await new Promise(resolve => setTimeout(resolve, 100))
+
+  expect(waits).toEqual([2000, 2000, 4000, 8000])
+})
