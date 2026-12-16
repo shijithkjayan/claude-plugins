@@ -48,6 +48,9 @@ type On = Parameters<Parameters<typeof test>[1]>[1]
 
 const stubStore = (on: On, initial: Record<string, unknown> = {}) => {
   const data = new Map(Object.entries(initial))
+  on('mcp.connect', () => ({
+    value: { isConnected: true, server: 'ccd_session_mgmt' },
+  }))
   on('store.get', (_, e) => ({ value: data.get(e.key) }))
   on('store.set', (_, e) => {
     data.set(e.key, e.value)
@@ -336,4 +339,34 @@ test('a hidden session is not summarized, and Unhide brings it back', async ($, 
   expect(await ui.find({ type: 'Text', text: /^Hidden/ })).toBeUndefined()
   expect(await ui.find({ type: 'Button', key: 'hide-local_c' })).toBeDefined()
   await ui.unmount()
+})
+
+test('without the desktop session server the mod stays out of the way', async ($, on) => {
+  const opened: unknown[] = []
+  const calls: string[] = []
+  on('mcp.connect', () => ({ value: { isConnected: false, reason: 'unlisted' } }))
+  on('command.register', () => ({ value: { command: 'sessions' } }))
+  on('ui.open', (_, e) => {
+    opened.push(e)
+
+    return { value: { isPlaced: true } }
+  })
+  on('clock.every', () => ({ value: {} }))
+  on('clock.now', () => ({ value: NOW }))
+  on('mcp.call', (_, e) => {
+    calls.push(e.tool)
+
+    return text('[]')
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const reply = await $.command.run({ command: 'sessions', args: '' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  expect(opened).toEqual([])
+  expect(calls).toEqual([])
+  expect(reply).toEqual({
+    text: "Sessions needs the Claude desktop app; it lists the app's sessions.",
+  })
 })

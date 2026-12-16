@@ -55,6 +55,7 @@ type ListedSession = {
 
 const summaryById = new Map<string, { at: string; summary?: string }>()
 let isRefreshing = false
+let hasSessionServer: boolean | undefined
 let roastKey = ''
 let roastText: string | undefined
 
@@ -87,7 +88,7 @@ const repoOf = (cwd: string | undefined): string | undefined => {
     return undefined
   }
 
-  const root = cwd.split(/\/\.claude\/worktrees\//)[0].replace(/\/+$/, '')
+  const root = (cwd.split(/\/\.claude\/worktrees\//)[0] ?? cwd).replace(/\/+$/, '')
 
   return root.split('/').pop() || root
 }
@@ -326,8 +327,19 @@ async function roast(
   return roastText
 }
 
+async function canListSessions($: EngineInterface): Promise<boolean> {
+  if (hasSessionServer === undefined) {
+    hasSessionServer = await $.mcp
+      .connect(SERVER)
+      .then(result => result.isConnected)
+      .catch(() => false)
+  }
+
+  return hasSessionServer
+}
+
 async function refreshWith($: EngineInterface): Promise<void> {
-  if (isRefreshing) {
+  if (isRefreshing || !(await canListSessions($))) {
     return
   }
 
@@ -413,14 +425,23 @@ export const register: Register = on => {
       description: 'Show where each of your Claude sessions stands',
     })
     $.ui.status(undefined)
-    void $.ui.open({ id: PANE, title: TITLE })
-    void refreshWith($)
-    $.clock.every(REFRESH_MS, () => void refreshWith($))
+
+    if (await canListSessions($)) {
+      void $.ui.open({ id: PANE, title: TITLE })
+      void refreshWith($)
+      $.clock.every(REFRESH_MS, () => void refreshWith($))
+    }
 
     return next(e)
   })
 
   on('command.run', { command: 'sessions' }, async $ => {
+    if (!(await canListSessions($))) {
+      return {
+        text: "Sessions needs the Claude desktop app; it lists the app's sessions.",
+      }
+    }
+
     await $.ui.open({ id: PANE, title: TITLE })
     void refreshWith($)
 
@@ -430,7 +451,12 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const { rows, fetchedAt } = await read($, snapshot)
 
-    if (e.props.hasSurvey || fetchedAt === 0 || rows.length === 0) {
+    if (
+      e.props.hasSurvey ||
+      fetchedAt === 0 ||
+      rows.length === 0 ||
+      hasSessionServer === false
+    ) {
       return next(e)
     }
 

@@ -16,7 +16,7 @@ Every installable entry is a folder with its own `.claude-plugin/plugin.json`, l
 
 | Name | Kind | What it does |
 | --- | --- | --- |
-| [session-status](mods/session-status) | mod | Sessions pane grouped by state, with summaries, archive suggestions and a roast |
+| [session-status](mods/session-status) | mod | Sessions pane grouped by state, with summaries, archive suggestions and a roast. Desktop app only. |
 
 ## Install
 
