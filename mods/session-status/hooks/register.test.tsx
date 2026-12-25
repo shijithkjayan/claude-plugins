@@ -218,7 +218,7 @@ test('a roast of the open sessions sits at the top', async ($, on) => {
     'Three sessions and one merged PR you will not let go of.',
   )
   expect(prompts.length).toBe(1)
-  expect(prompts[0]).toContain('- Release checklist [idle, stopped, archivable]')
+  expect(prompts[0]).toMatch(/- Release checklist \[idle, stopped, archivable\] in api( on \S+)?: Done\./)
   await ui.unmount()
 })
 
