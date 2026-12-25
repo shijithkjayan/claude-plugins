@@ -9,6 +9,11 @@
       "name": "session-status",
       "source": "./mods/session-status",
       "description": "A pane listing your Claude sessions, where each stands, which can be archived, and a roast of the lot"
+    },
+    {
+      "name": "blog-writing-style",
+      "source": "./skills/blog-writing-style",
+      "description": "Write and edit blog posts in the author's style: casual, honest, funny, and solid on the details"
     }
   ]
 }
